@@ -1,0 +1,12 @@
+{
+  "name": "tn-exam-materials-app",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Mobile-first React + Firebase study material portal for TNUSRB PC, TNUSRB SI & TNPSC aspirants",
+  "scripts": {
+    "dev": "npm run dev --prefix frontend",
+    "build": "npm run build --prefix frontend",
+    "preview": "npm run preview --prefix frontend",
+    "install:frontend": "npm install --prefix frontend"
+  }
+}

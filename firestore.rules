@@ -1,0 +1,273 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// This prototype Firestore Security Rules file assumes the following
+// data structures for the Tamil Nadu exam preparation app (Spark plan):
+//
+// Collection: admins
+// Document ID: {uid} (Firebase Auth UID; provisioned solely via Firebase Console)
+// Fields:
+//   - Any admin metadata managed directly in Firebase Console (read-only self check)
+//
+// Collection: config
+// Document ID: {docId} (e.g. 'public'; alphanumeric, '_' or '-', 1-64 chars)
+// Fields:
+//   - Public app configuration such as explainer video URL, Instagram/YouTube/
+//     Telegram/Support links, per-exam Reel links, and per-exam PDF URLs
+//     (bounded to <= 50 top-level keys; non-PII, admin-writable only)
+//
+// Collection: stats
+// Document ID: visitors (singleton document)
+// Fields:
+//   - count: int (required, == 1 on create, strictly prev.count + 1 on update)
+//   - updatedAt: timestamp (required, == request.time)
+//
+// Collection: registrations (CONTAINS PII — admin-only read)
+// Document ID: {phone} (10-digit Indian mobile number matching ^[6-9][0-9]{9}$)
+// Fields:
+//   - phone: string (required, immutable, must equal doc ID)
+//   - createdAt: timestamp (required, immutable, == request.time on create)
+//   - page1Completed: bool (required; non-admin updates may only set to true)
+//
+// Collection: userLookup (NO PII — repeat-visit existence check on Spark plan)
+// Document ID: {hashHex} (SHA-256 lowercase hex digest matching ^[a-f0-9]{64}$)
+// Fields:
+//   - exists: bool (required, immutable, must be true)
+//   - createdAt: timestamp (required, immutable, == request.time on create)
+//   - page1Completed: bool (required; non-admin updates may only set to true)
+//
+// Collection: progress (NO PII — anonymous per-user/device task progress)
+// Document ID: {sessionId} (SHA-256 lowercase hex digest matching ^[a-f0-9]{64}$)
+// Fields:
+//   - instagramTappedAt: timestamp | int (0..9999999999999) | null (optional)
+//   - youtubeTappedAt: timestamp | int (0..9999999999999) | null (optional)
+//   - telegramTappedAt: timestamp | int (0..9999999999999) | null (optional)
+//   - page1Completed: bool (optional)
+//   - exams: map (optional, keys restricted to ['tnusrb-pc', 'tnusrb-si', 'tnpsc'],
+//     size <= 3; each exam entry map bounded to <= 8 keys)
+//   - updatedAt: timestamp (required, == request.time)
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return request.auth != null
+        && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    function isValidIndianPhone(phone) {
+      return phone is string && phone.matches('^[6-9][0-9]{9}$');
+    }
+
+    function isValidSha256Hex(hex) {
+      return hex is string && hex.matches('^[a-f0-9]{64}$');
+    }
+
+    function isValidConfigDocId(docId) {
+      return docId is string && docId.matches('^[a-zA-Z0-9_-]{1,64}$');
+    }
+
+    function isValidOptionalTapTime(data, field) {
+      return !(field in data)
+        || data[field] == null
+        || data[field] is timestamp
+        || (data[field] is int && data[field] >= 0 && data[field] <= 9999999999999);
+    }
+
+    function isValidOptionalBool(data, field) {
+      return !(field in data) || data[field] is bool;
+    }
+
+    function isValidExamProgressEntry(exams, examId) {
+      return !(examId in exams)
+        || (exams[examId] is map && exams[examId].keys().size() <= 8);
+    }
+
+    function isValidExamsMap(data) {
+      return !('exams' in data)
+        || (
+          data.exams is map
+          && data.exams.keys().size() <= 3
+          && data.exams.keys().hasOnly(['tnusrb-pc', 'tnusrb-si', 'tnpsc'])
+          && isValidExamProgressEntry(data.exams, 'tnusrb-pc')
+          && isValidExamProgressEntry(data.exams, 'tnusrb-si')
+          && isValidExamProgressEntry(data.exams, 'tnpsc')
+        );
+    }
+
+    // ===============================================================
+    // Domain Validators (invoked on both create and update)
+    // ===============================================================
+
+    function isValidConfigDoc(docId, data) {
+      return isValidConfigDocId(docId)
+        && data is map
+        && data.keys().size() <= 50;
+    }
+
+    function isValidVisitorStatsCreate(data) {
+      return hasRequiredFields(data, ['count', 'updatedAt'])
+        && hasOnlyAllowedFields(data, ['count', 'updatedAt'])
+        && data.count is int
+        && data.count == 1
+        && data.updatedAt == request.time;
+    }
+
+    function isValidVisitorStatsUpdate(data, prev) {
+      return hasRequiredFields(data, ['count', 'updatedAt'])
+        && hasOnlyAllowedFields(data, ['count', 'updatedAt'])
+        && data.diff(prev).affectedKeys().hasOnly(['count', 'updatedAt'])
+        && data.count is int
+        && prev.count is int
+        && data.count == prev.count + 1
+        && data.updatedAt == request.time;
+    }
+
+    function isValidRegistrationCreate(phone, data) {
+      return isValidIndianPhone(phone)
+        && hasRequiredFields(data, ['phone', 'createdAt', 'page1Completed'])
+        && hasOnlyAllowedFields(data, ['phone', 'createdAt', 'page1Completed'])
+        && data.phone is string
+        && data.phone == phone
+        && data.createdAt == request.time
+        && data.page1Completed is bool;
+    }
+
+    function isValidRegistrationUpdate(phone, data, prev) {
+      return isValidIndianPhone(phone)
+        && hasRequiredFields(data, ['phone', 'createdAt', 'page1Completed'])
+        && hasOnlyAllowedFields(data, ['phone', 'createdAt', 'page1Completed'])
+        && data.phone is string
+        && data.phone == phone
+        && data.phone == prev.phone
+        && data.createdAt == prev.createdAt
+        && data.page1Completed is bool;
+    }
+
+    function isValidUserLookupCreate(hashHex, data) {
+      return isValidSha256Hex(hashHex)
+        && hasRequiredFields(data, ['exists', 'createdAt', 'page1Completed'])
+        && hasOnlyAllowedFields(data, ['exists', 'createdAt', 'page1Completed'])
+        && data.exists is bool
+        && data.exists == true
+        && data.createdAt == request.time
+        && data.page1Completed is bool;
+    }
+
+    function isValidUserLookupUpdate(hashHex, data, prev) {
+      return isValidSha256Hex(hashHex)
+        && hasRequiredFields(data, ['exists', 'createdAt', 'page1Completed'])
+        && hasOnlyAllowedFields(data, ['exists', 'createdAt', 'page1Completed'])
+        && data.exists is bool
+        && data.exists == true
+        && data.createdAt == prev.createdAt
+        && data.page1Completed is bool;
+    }
+
+    function isValidProgressDoc(sessionId, data) {
+      return isValidSha256Hex(sessionId)
+        && hasRequiredFields(data, ['updatedAt'])
+        && hasOnlyAllowedFields(data, [
+          'instagramTappedAt',
+          'youtubeTappedAt',
+          'telegramTappedAt',
+          'page1Completed',
+          'exams',
+          'updatedAt'
+        ])
+        && isValidOptionalTapTime(data, 'instagramTappedAt')
+        && isValidOptionalTapTime(data, 'youtubeTappedAt')
+        && isValidOptionalTapTime(data, 'telegramTappedAt')
+        && isValidOptionalBool(data, 'page1Completed')
+        && isValidExamsMap(data)
+        && data.updatedAt == request.time;
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // Admin membership markers — provisioned solely in Firebase Console.
+    match /admins/{uid} {
+      allow get: if isAuthenticated() && request.auth.uid == uid;
+      allow list, write: if false;
+    }
+
+    // Public non-PII configuration (e.g. config/public).
+    match /config/{docId} {
+      allow read: if true;
+      allow create, update: if isAdmin() && isValidConfigDoc(docId, request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    // Singleton visitor counter.
+    match /stats/visitors {
+      allow get: if true;
+      allow list: if false;
+      allow create: if isValidVisitorStatsCreate(request.resource.data);
+      allow update: if isValidVisitorStatsUpdate(request.resource.data, resource.data);
+      allow delete: if isAdmin();
+    }
+
+    // Raw 10-digit mobile numbers (PII) — ONLY admins may read or list.
+    match /registrations/{phone} {
+      allow read: if isAdmin();
+      allow create: if isValidRegistrationCreate(phone, request.resource.data);
+      allow update: if isValidRegistrationUpdate(phone, request.resource.data, resource.data)
+        && (
+          (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['page1Completed'])
+            && request.resource.data.page1Completed == true)
+          || isAdmin()
+        );
+      allow delete: if isAdmin();
+    }
+
+    // SHA-256 phone-hash lookup for repeat-visit login without OTP (Spark plan).
+    match /userLookup/{hashHex} {
+      allow get: if isValidSha256Hex(hashHex);
+      allow list: if isAdmin();
+      allow create: if isValidUserLookupCreate(hashHex, request.resource.data);
+      allow update: if isValidUserLookupUpdate(hashHex, request.resource.data, resource.data)
+        && (
+          (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['page1Completed'])
+            && request.resource.data.page1Completed == true)
+          || isAdmin()
+        );
+      allow delete: if isAdmin();
+    }
+
+    // Anonymous per-session task progress keyed by SHA-256 hex (no raw PII).
+    match /progress/{sessionId} {
+      allow get: if isValidSha256Hex(sessionId);
+      allow list: if isAdmin();
+      allow create, update: if isValidProgressDoc(sessionId, request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    // Default deny catch-all for every other path.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

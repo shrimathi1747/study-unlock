@@ -1,0 +1,323 @@
+import {
+  doc,
+  getDoc,
+  setDoc,
+  updateDoc,
+  collection,
+  getDocs,
+  query,
+  orderBy,
+  onSnapshot,
+  serverTimestamp,
+  increment,
+  runTransaction,
+} from 'firebase/firestore';
+import {
+  ref,
+  uploadBytesResumable,
+  getDownloadURL,
+  deleteObject,
+} from 'firebase/storage';
+import { signInWithEmailAndPassword, signOut } from 'firebase/auth';
+import { db, storage, auth, isFirebaseConfigured } from './config';
+import { createEmptyConfig, normalizeConfig } from '../lib/constants';
+import { sha256Hex } from '../lib/crypto';
+
+function assertConfigured() {
+  if (!isFirebaseConfigured || !db) {
+    throw new Error(
+      'Firebase is not configured yet. Please add your Firebase keys to frontend/.env.'
+    );
+  }
+}
+
+// ==========================================
+// Public Config (Video, Social Links, PDFs)
+// ==========================================
+export function subscribePublicConfig(callback) {
+  if (!isFirebaseConfigured || !db) {
+    callback(createEmptyConfig());
+    return () => {};
+  }
+
+  const refDoc = doc(db, 'config', 'public');
+  return onSnapshot(
+    refDoc,
+    (snap) => {
+      callback(snap.exists() ? normalizeConfig(snap.data()) : createEmptyConfig());
+    },
+    () => {
+      callback(createEmptyConfig());
+    }
+  );
+}
+
+export async function fetchPublicConfig() {
+  if (!isFirebaseConfigured || !db) return createEmptyConfig();
+  const snap = await getDoc(doc(db, 'config', 'public'));
+  return snap.exists() ? normalizeConfig(snap.data()) : createEmptyConfig();
+}
+
+// ==========================================
+// Visitor Counter (increments on EVERY visit)
+// ==========================================
+export async function incrementVisitorCount() {
+  if (!isFirebaseConfigured || !db) return null;
+
+  const visitorRef = doc(db, 'stats', 'visitors');
+
+  try {
+    const newCount = await runTransaction(db, async (tx) => {
+      const snap = await tx.get(visitorRef);
+      if (!snap.exists()) {
+        tx.set(visitorRef, {
+          count: 1,
+          updatedAt: serverTimestamp(),
+        });
+        return 1;
+      }
+      const next = (Number(snap.data()?.count) || 0) + 1;
+      tx.update(visitorRef, {
+        count: increment(1),
+        updatedAt: serverTimestamp(),
+      });
+      return next;
+    });
+    return newCount;
+  } catch (err) {
+    console.warn('Visitor count increment failed:', err);
+    try {
+      const snap = await getDoc(visitorRef);
+      return snap.exists() ? Number(snap.data().count) || 0 : null;
+    } catch {
+      return null;
+    }
+  }
+}
+
+export async function fetchVisitorCount() {
+  if (!isFirebaseConfigured || !db) return null;
+  const snap = await getDoc(doc(db, 'stats', 'visitors'));
+  return snap.exists() ? Number(snap.data().count) || 0 : 0;
+}
+
+// ==========================================
+// User Sign Up / Login (10-digit mobile, no OTP)
+// Privacy: raw phone written ONLY to /registrations (admin-readable only).
+// Lookup uses SHA-256 hash in /userLookup (no PII, list blocked for public).
+// ==========================================
+export async function checkPhoneRegistered(phone) {
+  assertConfigured();
+  const phoneHash = await sha256Hex(phone);
+  const snap = await getDoc(doc(db, 'userLookup', phoneHash));
+  return {
+    exists: snap.exists(),
+    phoneHash,
+    page1Completed: snap.exists() ? Boolean(snap.data()?.page1Completed) : false,
+  };
+}
+
+export async function registerPhone(phone) {
+  assertConfigured();
+  const phoneHash = await sha256Hex(phone);
+  const lookupRef = doc(db, 'userLookup', phoneHash);
+  const existing = await getDoc(lookupRef);
+
+  if (existing.exists()) {
+    return {
+      alreadyRegistered: true,
+      phoneHash,
+      page1Completed: Boolean(existing.data()?.page1Completed),
+    };
+  }
+
+  // Write lookup record (no raw phone number)
+  await setDoc(lookupRef, {
+    exists: true,
+    createdAt: serverTimestamp(),
+    page1Completed: false,
+  });
+
+  // Write raw phone number ONLY to admin-read-only registrations collection
+  try {
+    await setDoc(doc(db, 'registrations', phone), {
+      phone,
+      createdAt: serverTimestamp(),
+      page1Completed: false,
+    });
+  } catch (err) {
+    // If registration doc already exists (e.g. concurrent tap), ignore safely
+    if (err?.code !== 'permission-denied') {
+      throw err;
+    }
+  }
+
+  return {
+    alreadyRegistered: false,
+    phoneHash,
+    page1Completed: false,
+  };
+}
+
+export async function markPage1CompleteInCloud(phone, phoneHash) {
+  if (!isFirebaseConfigured || !db || !phoneHash) return;
+
+  try {
+    await updateDoc(doc(db, 'userLookup', phoneHash), {
+      page1Completed: true,
+    });
+  } catch {
+    // Ignore transient network errors; localStorage still preserves progress
+  }
+
+  if (phone) {
+    try {
+      await updateDoc(doc(db, 'registrations', phone), {
+        page1Completed: true,
+      });
+    } catch {
+      // Ignore transient errors
+    }
+  }
+}
+
+// ==========================================
+// Per-User Progress Sync (no PII stored)
+// ==========================================
+export async function fetchProgressFromCloud(phoneHash) {
+  if (!isFirebaseConfigured || !db || !phoneHash) return null;
+  try {
+    const snap = await getDoc(doc(db, 'progress', phoneHash));
+    return snap.exists() ? snap.data() : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveProgressToCloud(phoneHash, progress) {
+  if (!isFirebaseConfigured || !db || !phoneHash) return;
+  try {
+    const payload = {
+      instagramTappedAt: progress.instagramTappedAt || null,
+      youtubeTappedAt: progress.youtubeTappedAt || null,
+      telegramTappedAt: progress.telegramTappedAt || null,
+      page1Completed: Boolean(progress.page1Completed),
+      exams: {
+        'tnusrb-pc': {
+          commentTappedAt: progress.exams?.['tnusrb-pc']?.commentTappedAt || null,
+          likeTappedAt: progress.exams?.['tnusrb-pc']?.likeTappedAt || null,
+        },
+        'tnusrb-si': {
+          commentTappedAt: progress.exams?.['tnusrb-si']?.commentTappedAt || null,
+          likeTappedAt: progress.exams?.['tnusrb-si']?.likeTappedAt || null,
+        },
+        tnpsc: {
+          commentTappedAt: progress.exams?.tnpsc?.commentTappedAt || null,
+          likeTappedAt: progress.exams?.tnpsc?.likeTappedAt || null,
+        },
+      },
+      updatedAt: serverTimestamp(),
+    };
+    await setDoc(doc(db, 'progress', phoneHash), payload, { merge: true });
+  } catch {
+    // Keep silent so switching apps never breaks local UX
+  }
+}
+
+// ==========================================
+// Admin Authentication & Operations
+// ==========================================
+export async function checkIsAdmin(uid) {
+  if (!isFirebaseConfigured || !db || !uid) return false;
+  try {
+    const snap = await getDoc(doc(db, 'admins', uid));
+    return snap.exists();
+  } catch {
+    return false;
+  }
+}
+
+export async function adminSignIn(email, password) {
+  assertConfigured();
+  const credential = await signInWithEmailAndPassword(auth, email.trim(), password);
+  const ok = await checkIsAdmin(credential.user.uid);
+  if (!ok) {
+    await signOut(auth);
+    throw new Error(
+      'This account is not listed as an admin in Firestore (/admins/{uid}).'
+    );
+  }
+  return credential.user;
+}
+
+export async function adminSignOut() {
+  if (!auth) return;
+  await signOut(auth);
+}
+
+export async function savePublicConfig(config) {
+  assertConfigured();
+  const normalized = normalizeConfig(config);
+  await setDoc(doc(db, 'config', 'public'), normalized, { merge: true });
+  return normalized;
+}
+
+export async function fetchAdminRegistrations() {
+  assertConfigured();
+  const q = query(collection(db, 'registrations'), orderBy('createdAt', 'desc'));
+  const snap = await getDocs(q);
+  return snap.docs.map((d) => ({
+    id: d.id,
+    ...d.data(),
+  }));
+}
+
+function uploadFileWithProgress(storagePath, file, onProgress) {
+  assertConfigured();
+  return new Promise((resolve, reject) => {
+    const fileRef = ref(storage, storagePath);
+    const task = uploadBytesResumable(fileRef, file, {
+      contentType: file.type,
+    });
+
+    task.on(
+      'state_changed',
+      (snapshot) => {
+        if (onProgress && snapshot.totalBytes > 0) {
+          onProgress(Math.round((snapshot.bytesTransferred / snapshot.totalBytes) * 100));
+        }
+      },
+      (error) => reject(error),
+      async () => {
+        try {
+          const url = await getDownloadURL(task.snapshot.ref);
+          resolve({ url, name: file.name, path: storagePath });
+        } catch (err) {
+          reject(err);
+        }
+      }
+    );
+  });
+}
+
+export async function uploadExplainerVideo(file, onProgress) {
+  const ext = (file.name.split('.').pop() || 'mp4').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const path = `videos/intro-video-${Date.now()}.${ext || 'mp4'}`;
+  return uploadFileWithProgress(path, file, onProgress);
+}
+
+export async function uploadMaterialPdf(examId, materialKey, file, onProgress) {
+  const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+  const path = `materials/${examId}/${materialKey}-${Date.now()}-${safeName}`;
+  return uploadFileWithProgress(path, file, onProgress);
+}
+
+export async function deleteStorageUrl(downloadUrl) {
+  if (!storage || !downloadUrl) return;
+  try {
+    const fileRef = ref(storage, downloadUrl);
+    await deleteObject(fileRef);
+  } catch {
+    // Ignore if already deleted or external URL
+  }
+}
