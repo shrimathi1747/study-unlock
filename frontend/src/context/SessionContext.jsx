@@ -47,23 +47,17 @@ function loadLocalSession() {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return EMPTY_SESSION;
     const parsed = JSON.parse(raw);
+    const mergedExams = { ...EMPTY_EXAMS };
+    for (const key of Object.keys(parsed.exams || {})) {
+      mergedExams[key] = {
+        commentTappedAt: parsed.exams[key]?.commentTappedAt || null,
+        likeTappedAt: parsed.exams[key]?.likeTappedAt || null,
+      };
+    }
     return {
       ...EMPTY_SESSION,
       ...parsed,
-      exams: {
-        'tnusrb-pc': {
-          ...EMPTY_EXAMS['tnusrb-pc'],
-          ...(parsed.exams?.['tnusrb-pc'] || {}),
-        },
-        'tnusrb-si': {
-          ...EMPTY_EXAMS['tnusrb-si'],
-          ...(parsed.exams?.['tnusrb-si'] || {}),
-        },
-        tnpsc: {
-          ...EMPTY_EXAMS.tnpsc,
-          ...(parsed.exams?.tnpsc || {}),
-        },
-      },
+      exams: mergedExams,
     };
   } catch {
     return EMPTY_SESSION;
@@ -84,8 +78,13 @@ function mergeProgress(local, cloud) {
     if (a && b) return Math.min(a, b);
     return a || b || null;
   };
-  const exams = { ...EMPTY_EXAMS };
-  for (const id of ['tnusrb-pc', 'tnusrb-si', 'tnpsc']) {
+  const allExamKeys = new Set([
+    ...Object.keys(EMPTY_EXAMS),
+    ...Object.keys(local.exams || {}),
+    ...Object.keys(cloud.exams || {}),
+  ]);
+  const exams = {};
+  for (const id of allExamKeys) {
     exams[id] = {
       commentTappedAt: pickEarlier(
         local.exams?.[id]?.commentTappedAt,
@@ -182,23 +181,58 @@ export function SessionProvider({ children }) {
     };
   }, []);
 
-  // Derive step completion purely from timestamps (hidden 10s timer)
+  // Derive step completion purely from timestamps (10s wait; shows loading window if user returns early)
   const instagramDone = Boolean(
     session.page1Completed ||
-      (session.instagramTappedAt && nowMs - session.instagramTappedAt >= HIDDEN_WAIT_MS)
+    (session.instagramTappedAt && nowMs - session.instagramTappedAt >= HIDDEN_WAIT_MS)
   );
   const youtubeDone = Boolean(
     session.page1Completed ||
-      (instagramDone &&
-        session.youtubeTappedAt &&
-        nowMs - session.youtubeTappedAt >= HIDDEN_WAIT_MS)
+    (instagramDone &&
+      session.youtubeTappedAt &&
+      nowMs - session.youtubeTappedAt >= HIDDEN_WAIT_MS)
   );
   const telegramDone = Boolean(
     session.page1Completed ||
-      (youtubeDone &&
-        session.telegramTappedAt &&
-        nowMs - session.telegramTappedAt >= HIDDEN_WAIT_MS)
+    (youtubeDone &&
+      session.telegramTappedAt &&
+      nowMs - session.telegramTappedAt >= HIDDEN_WAIT_MS)
   );
+
+  // Detect if any Page 1 step is currently inside its 10s wait window (triggers loading window overlay)
+  const activeMainLoading = useMemo(() => {
+    if (!session.isAuthenticated || session.isReturningUser || session.page1Completed) {
+      return null;
+    }
+    if (session.instagramTappedAt && nowMs - session.instagramTappedAt < HIDDEN_WAIT_MS) {
+      return { key: 'instagram', label: 'Checking Instagram...' };
+    }
+    if (
+      instagramDone &&
+      session.youtubeTappedAt &&
+      nowMs - session.youtubeTappedAt < HIDDEN_WAIT_MS
+    ) {
+      return { key: 'youtube', label: 'Checking YouTube...' };
+    }
+    if (
+      youtubeDone &&
+      session.telegramTappedAt &&
+      nowMs - session.telegramTappedAt < HIDDEN_WAIT_MS
+    ) {
+      return { key: 'telegram', label: 'Checking Telegram...' };
+    }
+    return null;
+  }, [
+    session.isAuthenticated,
+    session.isReturningUser,
+    session.page1Completed,
+    session.instagramTappedAt,
+    session.youtubeTappedAt,
+    session.telegramTappedAt,
+    instagramDone,
+    youtubeDone,
+    nowMs,
+  ]);
 
   const page1AllStepsDone = Boolean(
     session.isAuthenticated && (session.page1Completed || telegramDone)
@@ -285,58 +319,107 @@ export function SessionProvider({ children }) {
     return { success: true };
   }, []);
 
-  const tapMainStep = useCallback((stepKey) => {
-    const fieldMap = {
-      instagram: 'instagramTappedAt',
-      youtube: 'youtubeTappedAt',
-      telegram: 'telegramTappedAt',
-    };
-    const field = fieldMap[stepKey];
-    if (!field) return;
-
-    const now = Date.now();
-    setNowMs(now);
-    setSession((prev) => {
-      if (prev[field]) return prev;
-      const updated = { ...prev, [field]: now };
-      persistLocalSession(updated);
-      saveProgressToCloud(prev.phoneHash, updated);
-      return updated;
-    });
-  }, []);
-
-  const tapExamAction = useCallback((examId, action) => {
-    const field = action === 'comment' ? 'commentTappedAt' : 'likeTappedAt';
-    const now = Date.now();
-    setNowMs(now);
-    setSession((prev) => {
-      const currentExam = prev.exams?.[examId] || { commentTappedAt: null, likeTappedAt: null };
-      if (currentExam[field]) return prev;
-      const updated = {
-        ...prev,
-        exams: {
-          ...prev.exams,
-          [examId]: {
-            ...currentExam,
-            [field]: now,
-          },
-        },
+  const tapMainStep = useCallback(
+    (stepKey) => {
+      const fieldMap = {
+        instagram: 'instagramTappedAt',
+        youtube: 'youtubeTappedAt',
+        telegram: 'telegramTappedAt',
       };
-      persistLocalSession(updated);
-      saveProgressToCloud(prev.phoneHash, updated);
-      return updated;
-    });
-  }, []);
+      const field = fieldMap[stepKey];
+      if (!field) return;
 
-  const isExamOpenEnabled = useCallback(
+      // Enforce strict sequential order on Page 1
+      if (stepKey === 'youtube' && !instagramDone) return;
+      if (stepKey === 'telegram' && !youtubeDone) return;
+
+      const now = Date.now();
+      setNowMs(now);
+      setSession((prev) => {
+        if (prev[field]) return prev;
+        const updated = { ...prev, [field]: now };
+        persistLocalSession(updated);
+        saveProgressToCloud(prev.phoneHash, updated);
+        return updated;
+      });
+    },
+    [instagramDone, youtubeDone]
+  );
+
+  // Page 2 strict sequential helpers: Comment -> (10s) -> Like -> (10s) -> Open
+  const isExamCommentDone = useCallback(
     (examId) => {
-      const entry = session.exams?.[examId];
-      if (!entry?.commentTappedAt || !entry?.likeTappedAt) return false;
-      const bothTappedAt = Math.max(entry.commentTappedAt, entry.likeTappedAt);
-      return nowMs - bothTappedAt >= HIDDEN_WAIT_MS;
+      const tappedAt = session.exams?.[examId]?.commentTappedAt;
+      return Boolean(tappedAt && nowMs - tappedAt >= HIDDEN_WAIT_MS);
     },
     [session.exams, nowMs]
   );
+
+  const isExamLikeDone = useCallback(
+    (examId) => {
+      if (!isExamCommentDone(examId)) return false;
+      const tappedAt = session.exams?.[examId]?.likeTappedAt;
+      return Boolean(tappedAt && nowMs - tappedAt >= HIDDEN_WAIT_MS);
+    },
+    [isExamCommentDone, session.exams, nowMs]
+  );
+
+  const tapExamAction = useCallback(
+    (examId, action) => {
+      if (action === 'like' && !isExamCommentDone(examId)) return;
+
+      const field = action === 'comment' ? 'commentTappedAt' : 'likeTappedAt';
+      const now = Date.now();
+      setNowMs(now);
+      setSession((prev) => {
+        const currentExam = prev.exams?.[examId] || { commentTappedAt: null, likeTappedAt: null };
+        if (currentExam[field]) return prev;
+        const updated = {
+          ...prev,
+          exams: {
+            ...prev.exams,
+            [examId]: {
+              ...currentExam,
+              [field]: now,
+            },
+          },
+        };
+        persistLocalSession(updated);
+        saveProgressToCloud(prev.phoneHash, updated);
+        return updated;
+      });
+    },
+    [isExamCommentDone]
+  );
+
+  const isExamOpenEnabled = useCallback(
+    (examId) => isExamLikeDone(examId),
+    [isExamLikeDone]
+  );
+
+  // Detect if any exam action on Page 2 (including newly added dynamic courses) is inside its 10s wait window
+  const activeExamLoading = useMemo(() => {
+    const courseIds = new Set([
+      ...(config.courses || []).map((c) => c.id),
+      ...Object.keys(session.exams || {}),
+    ]);
+    for (const id of courseIds) {
+      const entry = session.exams?.[id];
+      if (!entry) continue;
+      if (entry.commentTappedAt && nowMs - entry.commentTappedAt < HIDDEN_WAIT_MS) {
+        return { examId: id, action: 'comment', label: 'Checking Comment...' };
+      }
+      if (
+        entry.commentTappedAt &&
+        nowMs - entry.commentTappedAt >= HIDDEN_WAIT_MS &&
+        entry.likeTappedAt &&
+        nowMs - entry.likeTappedAt < HIDDEN_WAIT_MS
+      ) {
+        return { examId: id, action: 'like', label: 'Checking Like...' };
+      }
+    }
+    return null;
+  }, [config.courses, session.exams, nowMs]);
 
   const signOutUser = useCallback(() => {
     cloudMarkedRef.current = false;
@@ -358,10 +441,14 @@ export function SessionProvider({ children }) {
       youtubeDone,
       telegramDone,
       page1AllStepsDone,
+      activeMainLoading,
+      activeExamLoading,
       signUpWithPhone,
       logInWithPhone,
       tapMainStep,
       tapExamAction,
+      isExamCommentDone,
+      isExamLikeDone,
       isExamOpenEnabled,
       signOutUser,
     }),
@@ -374,10 +461,14 @@ export function SessionProvider({ children }) {
       youtubeDone,
       telegramDone,
       page1AllStepsDone,
+      activeMainLoading,
+      activeExamLoading,
       signUpWithPhone,
       logInWithPhone,
       tapMainStep,
       tapExamAction,
+      isExamCommentDone,
+      isExamLikeDone,
       isExamOpenEnabled,
       signOutUser,
     ]

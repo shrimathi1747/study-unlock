@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
-import { Navigate, useNavigate } from 'react-router-dom';
-import { ShieldCheck, Mail, Lock, Loader2 } from 'lucide-react';
+import { Navigate, useNavigate, Link } from 'react-router-dom';
+import { ShieldCheck, Mail, Lock, Loader2, ArrowLeft } from 'lucide-react';
 import { useAdminAuth } from '../context/AdminAuthContext';
 import { useToast } from '../components/ToastProvider';
 
@@ -97,6 +97,16 @@ export function AdminLoginPage() {
             <span>{submitting ? 'Signing In...' : 'Sign In'}</span>
           </button>
         </form>
+
+        <div className="mt-5 pt-4 border-t border-slate-100 text-center">
+          <Link
+            to="/"
+            className="inline-flex items-center gap-1.5 text-xs font-bold text-indigo-600 hover:text-indigo-800"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>Back to User Page</span>
+          </Link>
+        </div>
       </div>
     </div>
   );

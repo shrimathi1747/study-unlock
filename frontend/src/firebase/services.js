@@ -3,6 +3,8 @@ import {
   getDoc,
   setDoc,
   updateDoc,
+  addDoc,
+  deleteDoc,
   collection,
   getDocs,
   query,
@@ -37,7 +39,7 @@ function assertConfigured() {
 export function subscribePublicConfig(callback) {
   if (!isFirebaseConfigured || !db) {
     callback(createEmptyConfig());
-    return () => {};
+    return () => { };
   }
 
   const refDoc = doc(db, 'config', 'public');
@@ -197,25 +199,23 @@ export async function fetchProgressFromCloud(phoneHash) {
 export async function saveProgressToCloud(phoneHash, progress) {
   if (!isFirebaseConfigured || !db || !phoneHash) return;
   try {
+    const cleanExams = {};
+    const rawExams = progress.exams || {};
+    for (const key of Object.keys(rawExams).slice(0, 30)) {
+      if (!/^[a-z0-9_-]{1,64}$/i.test(key)) continue;
+      const safeKey = key.toLowerCase();
+      cleanExams[safeKey] = {
+        commentTappedAt: rawExams[key]?.commentTappedAt || null,
+        likeTappedAt: rawExams[key]?.likeTappedAt || null,
+      };
+    }
+
     const payload = {
       instagramTappedAt: progress.instagramTappedAt || null,
       youtubeTappedAt: progress.youtubeTappedAt || null,
       telegramTappedAt: progress.telegramTappedAt || null,
       page1Completed: Boolean(progress.page1Completed),
-      exams: {
-        'tnusrb-pc': {
-          commentTappedAt: progress.exams?.['tnusrb-pc']?.commentTappedAt || null,
-          likeTappedAt: progress.exams?.['tnusrb-pc']?.likeTappedAt || null,
-        },
-        'tnusrb-si': {
-          commentTappedAt: progress.exams?.['tnusrb-si']?.commentTappedAt || null,
-          likeTappedAt: progress.exams?.['tnusrb-si']?.likeTappedAt || null,
-        },
-        tnpsc: {
-          commentTappedAt: progress.exams?.tnpsc?.commentTappedAt || null,
-          likeTappedAt: progress.exams?.tnpsc?.likeTappedAt || null,
-        },
-      },
+      exams: cleanExams,
       updatedAt: serverTimestamp(),
     };
     await setDoc(doc(db, 'progress', phoneHash), payload, { merge: true });
@@ -320,4 +320,150 @@ export async function deleteStorageUrl(downloadUrl) {
   } catch {
     // Ignore if already deleted or external URL
   }
+}
+
+// ==========================================
+// Support Queries (WhatsApp-style Chat)
+// ==========================================
+export function subscribeSupportThread(threadId, callback) {
+  if (!isFirebaseConfigured || !db || !threadId) {
+    callback(null);
+    return () => { };
+  }
+  return onSnapshot(
+    doc(db, 'supportThreads', threadId),
+    (snap) => callback(snap.exists() ? { id: snap.id, ...snap.data() } : null),
+    () => callback(null)
+  );
+}
+
+export function subscribeSupportMessages(threadId, callback) {
+  if (!isFirebaseConfigured || !db || !threadId) {
+    callback([]);
+    return () => { };
+  }
+  const q = query(
+    collection(db, 'supportThreads', threadId, 'messages'),
+    orderBy('createdAt', 'asc')
+  );
+  return onSnapshot(
+    q,
+    (snap) => callback(snap.docs.map((d) => ({ id: d.id, ...d.data() }))),
+    () => callback([])
+  );
+}
+
+export async function sendUserSupportMessage({ threadId, phone, userName, text }) {
+  assertConfigured();
+  const cleanText = String(text || '').trim().slice(0, 1500);
+  if (!cleanText) throw new Error('Please enter a message.');
+
+  const cleanPhone = String(phone || '').replace(/\D/g, '');
+  const safePhone = /^[6-9][0-9]{9}$/.test(cleanPhone) ? cleanPhone : '';
+  const safeName = String(userName || '').trim().slice(0, 60);
+
+  const threadRef = doc(db, 'supportThreads', threadId);
+  try {
+    const existing = await getDoc(threadRef);
+
+    if (!existing.exists()) {
+      await setDoc(threadRef, {
+        threadId,
+        phone: safePhone,
+        userName: safeName,
+        lastMessage: cleanText,
+        lastSender: 'user',
+        unreadByAdmin: true,
+        status: 'open',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(threadRef, {
+        phone: safePhone || existing.data()?.phone || '',
+        userName: safeName || existing.data()?.userName || '',
+        lastMessage: cleanText,
+        lastSender: 'user',
+        unreadByAdmin: true,
+        status: 'open',
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    await addDoc(collection(db, 'supportThreads', threadId, 'messages'), {
+      sender: 'user',
+      text: cleanText,
+      createdAt: serverTimestamp(),
+    });
+  } catch (err) {
+    if (err?.code === 'permission-denied') {
+      throw new Error(
+        'Support chat permissions are not active yet. Please publish the latest firestore.rules in Firebase Console → Firestore Database → Rules.'
+      );
+    }
+    throw err;
+  }
+}
+
+export function subscribeAllSupportThreads(callback, onError) {
+  if (!isFirebaseConfigured || !db) {
+    callback([]);
+    return () => { };
+  }
+  const q = query(collection(db, 'supportThreads'), orderBy('updatedAt', 'desc'));
+  return onSnapshot(
+    q,
+    (snap) => callback(snap.docs.map((d) => ({ id: d.id, ...d.data() }))),
+    (err) => {
+      if (onError) onError(err);
+      else callback([]);
+    }
+  );
+}
+
+export async function sendAdminSupportReply(threadId, text) {
+  assertConfigured();
+  const cleanText = String(text || '').trim().slice(0, 1500);
+  if (!cleanText) throw new Error('Please enter a reply.');
+
+  await addDoc(collection(db, 'supportThreads', threadId, 'messages'), {
+    sender: 'admin',
+    text: cleanText,
+    createdAt: serverTimestamp(),
+  });
+
+  await updateDoc(doc(db, 'supportThreads', threadId), {
+    lastMessage: cleanText,
+    lastSender: 'admin',
+    unreadByAdmin: false,
+    updatedAt: serverTimestamp(),
+  });
+}
+
+export async function markSupportThreadRead(threadId) {
+  if (!isFirebaseConfigured || !db || !threadId) return;
+  try {
+    await updateDoc(doc(db, 'supportThreads', threadId), {
+      unreadByAdmin: false,
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Ignore transient errors
+  }
+}
+
+export async function updateSupportThreadStatus(threadId, status) {
+  assertConfigured();
+  await updateDoc(doc(db, 'supportThreads', threadId), {
+    status: status === 'resolved' ? 'resolved' : 'open',
+    unreadByAdmin: false,
+    updatedAt: serverTimestamp(),
+  });
+}
+
+export async function deleteSupportThread(threadId) {
+  assertConfigured();
+  const msgSnap = await getDocs(collection(db, 'supportThreads', threadId, 'messages'));
+  await Promise.all(msgSnap.docs.map((d) => deleteDoc(d.ref)));
+  await deleteDoc(doc(db, 'supportThreads', threadId));
 }

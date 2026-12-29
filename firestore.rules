@@ -46,9 +46,31 @@ rules_version = '2';
 //   - youtubeTappedAt: timestamp | int (0..9999999999999) | null (optional)
 //   - telegramTappedAt: timestamp | int (0..9999999999999) | null (optional)
 //   - page1Completed: bool (optional)
-//   - exams: map (optional, keys restricted to ['tnusrb-pc', 'tnusrb-si', 'tnpsc'],
-//     size <= 3; each exam entry map bounded to <= 8 keys)
+//   - exams: map (optional, dynamic course/exam slugs, size <= 30;
+//     Firestore Rules CEL cannot iterate arbitrary map keys, so per-entry
+//     map size <= 8 is enforced for built-in keys ['tnusrb-pc', 'tnusrb-si', 'tnpsc'])
 //   - updatedAt: timestamp (required, == request.time)
+//
+// Collection: supportThreads (capability-token scoped WhatsApp-style support chat)
+// Document ID: {threadId} (cryptographically random 64-char lowercase hex token
+//   matching ^[a-f0-9]{64}$, stored in client localStorage; non-listable by non-admins)
+// Fields:
+//   - threadId: string (required, immutable, must equal doc ID)
+//   - phone: string (required, "" or valid 10-digit Indian mobile matching ^[6-9][0-9]{9}$)
+//   - userName: string (required, 0..60 chars)
+//   - lastMessage: string (required, 1..1500 chars)
+//   - lastSender: string (required, 'user' or 'admin')
+//   - unreadByAdmin: bool (required)
+//   - status: string (required, 'open' or 'resolved')
+//   - createdAt: timestamp (required, immutable, == request.time on create)
+//   - updatedAt: timestamp (required, == request.time)
+//
+// Subcollection: supportThreads/{threadId}/messages
+// Document ID: {msgId} (Firestore auto-ID or client-generated ID)
+// Fields:
+//   - sender: string (required, immutable, 'user' or 'admin')
+//   - text: string (required, 1..1500 chars)
+//   - createdAt: timestamp (required, immutable, == request.time on create)
 //
 // ===============================================================
 
@@ -88,6 +110,14 @@ service cloud.firestore {
       return docId is string && docId.matches('^[a-zA-Z0-9_-]{1,64}$');
     }
 
+    function isValidSupportPhone(phone) {
+      return phone is string && (phone == '' || isValidIndianPhone(phone));
+    }
+
+    function isValidStringRange(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
     function isValidOptionalTapTime(data, field) {
       return !(field in data)
         || data[field] == null
@@ -108,8 +138,7 @@ service cloud.firestore {
       return !('exams' in data)
         || (
           data.exams is map
-          && data.exams.keys().size() <= 3
-          && data.exams.keys().hasOnly(['tnusrb-pc', 'tnusrb-si', 'tnpsc'])
+          && data.exams.keys().size() <= 30
           && isValidExamProgressEntry(data.exams, 'tnusrb-pc')
           && isValidExamProgressEntry(data.exams, 'tnusrb-si')
           && isValidExamProgressEntry(data.exams, 'tnpsc')
@@ -204,6 +233,80 @@ service cloud.firestore {
         && data.updatedAt == request.time;
     }
 
+    function isValidSupportThreadBase(threadId, data) {
+      return isValidSha256Hex(threadId)
+        && hasRequiredFields(data, [
+          'threadId',
+          'phone',
+          'userName',
+          'lastMessage',
+          'lastSender',
+          'unreadByAdmin',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ])
+        && hasOnlyAllowedFields(data, [
+          'threadId',
+          'phone',
+          'userName',
+          'lastMessage',
+          'lastSender',
+          'unreadByAdmin',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.threadId is string
+        && data.threadId == threadId
+        && isValidSupportPhone(data.phone)
+        && isValidStringRange(data.userName, 0, 60)
+        && isValidStringRange(data.lastMessage, 1, 1500)
+        && data.lastSender is string
+        && data.lastSender in ['user', 'admin']
+        && data.unreadByAdmin is bool
+        && data.status is string
+        && data.status in ['open', 'resolved']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidSupportThreadCreate(threadId, data) {
+      return isValidSupportThreadBase(threadId, data)
+        && data.createdAt == request.time
+        && data.lastSender == 'user'
+        && data.unreadByAdmin == true
+        && data.status == 'open';
+    }
+
+    function isValidSupportThreadUpdate(threadId, data, prev) {
+      return isValidSupportThreadBase(threadId, data)
+        && data.threadId == prev.threadId
+        && data.createdAt == prev.createdAt;
+    }
+
+    function isValidSupportMessageCreate(data) {
+      return hasRequiredFields(data, ['sender', 'text', 'createdAt'])
+        && hasOnlyAllowedFields(data, ['sender', 'text', 'createdAt'])
+        && data.sender is string
+        && data.sender in ['user', 'admin']
+        && isValidStringRange(data.text, 1, 1500)
+        && data.createdAt is timestamp
+        && data.createdAt == request.time;
+    }
+
+    function isValidSupportMessageUpdate(data, prev) {
+      return hasRequiredFields(data, ['sender', 'text', 'createdAt'])
+        && hasOnlyAllowedFields(data, ['sender', 'text', 'createdAt'])
+        && data.sender is string
+        && data.sender in ['user', 'admin']
+        && data.sender == prev.sender
+        && isValidStringRange(data.text, 1, 1500)
+        && data.createdAt is timestamp
+        && data.createdAt == prev.createdAt;
+    }
+
     // ===============================================================
     // Collection Rules
     // ===============================================================
@@ -263,6 +366,39 @@ service cloud.firestore {
       allow list: if isAdmin();
       allow create, update: if isValidProgressDoc(sessionId, request.resource.data);
       allow delete: if isAdmin();
+    }
+
+    // Support query chat threads keyed by a random 64-char hex capability token.
+    // NOTE: Thread docs may contain an optional phone number (PII); non-admins
+    // cannot list threads and must possess the exact 256-bit threadId token.
+    match /supportThreads/{threadId} {
+      allow get: if isAdmin() || isValidSha256Hex(threadId);
+      allow list: if isAdmin();
+      allow create: if isValidSupportThreadCreate(threadId, request.resource.data);
+      allow update: if isValidSupportThreadUpdate(threadId, request.resource.data, resource.data)
+        && (
+          isAdmin()
+          || (
+            isValidSha256Hex(threadId)
+            && request.resource.data.lastSender == 'user'
+            && request.resource.data.unreadByAdmin == true
+            && request.resource.data.status == 'open'
+          )
+        );
+      allow delete: if isAdmin();
+
+      // Messages within a support thread.
+      match /messages/{msgId} {
+        allow get, list: if isAdmin() || isValidSha256Hex(threadId);
+        allow create: if isValidSupportMessageCreate(request.resource.data)
+          && (
+            (isValidSha256Hex(threadId) && request.resource.data.sender == 'user')
+            || (isAdmin() && request.resource.data.sender == 'admin')
+          );
+        allow update: if isAdmin()
+          && isValidSupportMessageUpdate(request.resource.data, resource.data);
+        allow delete: if isAdmin();
+      }
     }
 
     // Default deny catch-all for every other path.

@@ -8,6 +8,7 @@ import { FirebaseNoticeBanner } from './components/FirebaseNoticeBanner';
 import { LandingUnlockPage } from './pages/LandingUnlockPage';
 import { ExamSelectionPage } from './pages/ExamSelectionPage';
 import { ExamMaterialsPage } from './pages/ExamMaterialsPage';
+import { SupportPage } from './pages/SupportPage';
 import { AdminLoginPage } from './pages/AdminLoginPage';
 import { AdminDashboardPage } from './pages/AdminDashboardPage';
 
@@ -25,6 +26,7 @@ export default function App() {
                   <Route path="/" element={<LandingUnlockPage />} />
                   <Route path="/exams" element={<ExamSelectionPage />} />
                   <Route path="/materials/:examId" element={<ExamMaterialsPage />} />
+                  <Route path="/support" element={<SupportPage />} />
                   <Route path="/admin/login" element={<AdminLoginPage />} />
                   <Route path="/admin" element={<AdminDashboardPage />} />
                   <Route path="*" element={<Navigate to="/" replace />} />

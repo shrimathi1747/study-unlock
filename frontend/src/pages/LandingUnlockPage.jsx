@@ -4,7 +4,6 @@ import {
   Eye,
   Phone,
   CheckCircle2,
-  PlayCircle,
   ArrowRight,
   Lock,
   Loader2,
@@ -13,6 +12,9 @@ import {
 } from 'lucide-react';
 import { useSession } from '../context/SessionContext';
 import { useToast } from '../components/ToastProvider';
+import { LoadingWindow } from '../components/LoadingWindow';
+import { AnnouncementTicker } from '../components/AnnouncementTicker';
+import { VideoPlayerWithQuality } from '../components/VideoPlayerWithQuality';
 import { InstagramIcon, YouTubeIcon, TelegramIcon } from '../components/BrandIcons';
 import { PHONE_REGEX, formatExternalUrl } from '../lib/constants';
 
@@ -28,13 +30,12 @@ export function LandingUnlockPage() {
     youtubeDone,
     telegramDone,
     page1AllStepsDone,
+    activeMainLoading,
     signUpWithPhone,
-    logInWithPhone,
     tapMainStep,
     signOutUser,
   } = useSession();
 
-  const [authMode, setAuthMode] = useState('signup'); // 'signup' | 'login'
   const [phoneInput, setPhoneInput] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState('');
@@ -56,19 +57,13 @@ export function LandingUnlockPage() {
     setFormError('');
 
     try {
-      if (authMode === 'login') {
-        await logInWithPhone(phoneInput);
-        toast.success('Welcome back! Redirecting to Exam Selection.');
+      const res = await signUpWithPhone(phoneInput);
+      if (res.alreadyRegistered) {
+        toast.info('Welcome back! Redirecting to exams.');
         navigate('/exams', { replace: true });
       } else {
-        const res = await signUpWithPhone(phoneInput);
-        if (res.alreadyRegistered) {
-          toast.info('This number is already registered. Skipping straight to exams!');
-          navigate('/exams', { replace: true });
-        } else {
-          toast.success('Registered! Please complete the steps below.');
-          setPhoneInput('');
-        }
+        toast.success('Registered! Please complete the steps below.');
+        setPhoneInput('');
       }
     } catch (err) {
       setFormError(err.message || 'Something went wrong. Please try again.');
@@ -91,46 +86,37 @@ export function LandingUnlockPage() {
     ? `+91 ${session.phone.slice(0, 2)}••••${session.phone.slice(-4)}`
     : '';
 
-  // Reveal steps strictly in sequence after hidden 10s timer
+  // Reveal steps strictly in sequence after 10s wait (shows LoadingWindow if back early)
   const showStep1 = session.isAuthenticated && !session.isReturningUser;
   const showStep2 = showStep1 && instagramDone;
   const showStep3 = showStep2 && youtubeDone;
 
   return (
     <div className="mx-auto max-w-2xl px-3 sm:px-5 py-4 sm:py-6 space-y-4">
-      {/* Full-width 16:9 Explainer Video */}
-      <section className="rounded-2xl overflow-hidden bg-slate-950 shadow-lg border border-slate-200/80">
-        <div className="relative aspect-video w-full">
-          {config.videoUrl ? (
-            <video
-              src={config.videoUrl}
-              controls
-              playsInline
-              preload="metadata"
-              className="absolute inset-0 h-full w-full object-cover"
-            >
-              Your browser does not support video playback.
-            </video>
-          ) : (
-            <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center text-white bg-gradient-to-br from-blue-700 via-indigo-700 to-purple-800">
-              <div className="flex h-14 w-14 items-center justify-center rounded-full bg-white/15 border border-white/25 mb-3">
-                <PlayCircle className="w-8 h-8 text-white" />
-              </div>
-              <p className="font-display text-lg sm:text-xl font-extrabold">
-                How to Unlock Your Exam PDFs
-              </p>
-              <p className="mt-1.5 text-xs sm:text-sm text-indigo-100 max-w-md">
-                Enter your 10-digit mobile number below, complete the social steps, and open your TNUSRB PC, TNUSRB SI &amp; TNPSC materials.
-              </p>
-              <p className="mt-3 text-[11px] text-indigo-200/85">
-                Explainer video can be uploaded from the Admin Panel.
-              </p>
-            </div>
-          )}
-        </div>
-      </section>
+      {/* Loading Window overlay whenever user returns before 10 seconds finishes */}
+      <LoadingWindow
+        open={Boolean(activeMainLoading)}
+        title="Loading..."
+        subtitle={
+          activeMainLoading?.label
+            ? `${activeMainLoading.label} Please wait a moment while we unlock the next step.`
+            : 'Please wait a moment while we unlock the next step.'
+        }
+      />
 
-      {/* Visitor Count directly below video (increments on EVERY visit) */}
+      {/* Running Horizontal Scroll Ticker ABOVE the Video (admin editable) */}
+      <AnnouncementTicker
+        enabled={config.marqueeEnabled !== false}
+        items={config.announcements || []}
+      />
+
+      {/* Full-width 16:9 Explainer Video (YouTube / Google Drive / Google Photos / MP4 + Quality Switcher) */}
+      <VideoPlayerWithQuality
+        videoUrl={config.videoUrl}
+        videoQualities={config.videoQualities}
+      />
+
+      {/* Visitor Count directly below video */}
       <section className="flex items-center justify-center gap-2.5 rounded-2xl bg-white border border-slate-200/80 px-4 py-3 shadow-sm">
         <span className="relative flex h-2.5 w-2.5">
           <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
@@ -143,39 +129,16 @@ export function LandingUnlockPage() {
         </span>
       </section>
 
-      {/* Sign Up / Log In Card (10-digit mobile only, no OTP) */}
+      {/* Sign Up ONLY Card (10-digit mobile number, no OTP, no Log In tab) */}
       {!session.isAuthenticated ? (
         <section className="rounded-2xl bg-white border border-slate-200/80 p-4 sm:p-6 shadow-sm space-y-4">
-          {/* Toggle Tabs */}
-          <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-slate-100 p-1">
-            <button
-              type="button"
-              onClick={() => {
-                setAuthMode('signup');
-                setFormError('');
-              }}
-              className={`rounded-lg py-2.5 text-sm font-bold transition-all cursor-pointer ${
-                authMode === 'signup'
-                  ? 'bg-white text-indigo-700 shadow-sm'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
+          <div className="text-center">
+            <h2 className="font-display text-lg sm:text-xl font-extrabold text-slate-900">
               Sign Up
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setAuthMode('login');
-                setFormError('');
-              }}
-              className={`rounded-lg py-2.5 text-sm font-bold transition-all cursor-pointer ${
-                authMode === 'login'
-                  ? 'bg-white text-indigo-700 shadow-sm'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Log In
-            </button>
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Enter your 10-digit mobile number to continue (no OTP required).
+            </p>
           </div>
 
           <form onSubmit={handleSubmit} className="space-y-3" noValidate>
@@ -184,7 +147,7 @@ export function LandingUnlockPage() {
                 htmlFor="mobile-number"
                 className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1.5"
               >
-                10-Digit Mobile Number (No OTP)
+                Mobile Number
               </label>
               <div className="relative">
                 <Phone className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
@@ -213,14 +176,12 @@ export function LandingUnlockPage() {
               className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-blue-600 via-indigo-600 to-purple-600 py-3.5 text-sm sm:text-base font-extrabold text-white shadow-md shadow-indigo-500/25 hover:brightness-110 active:scale-[0.98] disabled:opacity-70 transition-all cursor-pointer"
             >
               {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
-              <span>{authMode === 'login' ? 'Log In & Continue' : 'Sign Up & Start'}</span>
+              <span>Sign Up &amp; Start</span>
             </button>
           </form>
 
           <p className="text-center text-[11px] text-slate-500">
-            {authMode === 'login'
-              ? 'Already registered? Enter your number to skip directly to exam materials.'
-              : 'Your number is saved securely and visible only to the administrator.'}
+            Your number is saved securely and visible only to the administrator.
           </p>
         </section>
       ) : (
@@ -252,12 +213,12 @@ export function LandingUnlockPage() {
       {session.isAuthenticated && session.isReturningUser && (
         <section className="rounded-2xl bg-emerald-50 border border-emerald-200 p-4 text-center space-y-2">
           <p className="text-sm font-bold text-emerald-800">
-            You are already registered! No steps needed.
+            You are already registered! Click Open below to go to Exam Selection.
           </p>
         </section>
       )}
 
-      {/* Sequential Steps (hidden 10s timers — NO countdown shown, NO per-step Open button) */}
+      {/* Sequential Steps */}
       {showStep1 && (
         <section className="space-y-3" aria-label="Unlock steps">
           <p className="text-xs font-bold uppercase tracking-wider text-slate-500 px-1">
@@ -304,14 +265,15 @@ export function LandingUnlockPage() {
               </span>
             ) : session.instagramTappedAt ? (
               <span className="inline-flex items-center gap-1 rounded-full bg-indigo-50 px-3 py-1 text-xs font-bold text-indigo-700">
-                Opened
+                <Loader2 className="w-3 h-3 animate-spin" />
+                Loading
               </span>
             ) : (
               <ExternalLink className="w-5 h-5 text-slate-400 shrink-0" />
             )}
           </button>
 
-          {/* Step 2: YouTube (revealed silently 10s after Step 1 tap) */}
+          {/* Step 2: YouTube */}
           {showStep2 && (
             <button
               type="button"
@@ -350,7 +312,8 @@ export function LandingUnlockPage() {
                 </span>
               ) : session.youtubeTappedAt ? (
                 <span className="inline-flex items-center gap-1 rounded-full bg-indigo-50 px-3 py-1 text-xs font-bold text-indigo-700">
-                  Opened
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                  Loading
                 </span>
               ) : (
                 <ExternalLink className="w-5 h-5 text-slate-400 shrink-0" />
@@ -358,7 +321,7 @@ export function LandingUnlockPage() {
             </button>
           )}
 
-          {/* Step 3: Telegram (revealed silently 10s after Step 2 tap) */}
+          {/* Step 3: Telegram */}
           {showStep3 && (
             <button
               type="button"
@@ -397,7 +360,8 @@ export function LandingUnlockPage() {
                 </span>
               ) : session.telegramTappedAt ? (
                 <span className="inline-flex items-center gap-1 rounded-full bg-indigo-50 px-3 py-1 text-xs font-bold text-indigo-700">
-                  Opened
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                  Loading
                 </span>
               ) : (
                 <ExternalLink className="w-5 h-5 text-slate-400 shrink-0" />

@@ -9,17 +9,16 @@ import {
   Shield,
   Award,
   GraduationCap,
+  BookOpen,
   LogOut,
+  Loader2,
 } from 'lucide-react';
 import { useSession } from '../context/SessionContext';
 import { useToast } from '../components/ToastProvider';
-import { EXAMS, formatExternalUrl } from '../lib/constants';
+import { LoadingWindow } from '../components/LoadingWindow';
+import { DEFAULT_COURSES, formatExternalUrl } from '../lib/constants';
 
-const EXAM_ICONS = {
-  'tnusrb-pc': Shield,
-  'tnusrb-si': Award,
-  tnpsc: GraduationCap,
-};
+const COURSE_ICONS = [Shield, Award, GraduationCap, BookOpen];
 
 export function ExamSelectionPage() {
   const navigate = useNavigate();
@@ -28,10 +27,19 @@ export function ExamSelectionPage() {
     config,
     session,
     page1AllStepsDone,
+    activeExamLoading,
     tapExamAction,
+    isExamCommentDone,
+    isExamLikeDone,
     isExamOpenEnabled,
     signOutUser,
   } = useSession();
+
+  // Dynamic course list (includes any newly added courses like TNSCB!)
+  const courses =
+    Array.isArray(config.courses) && config.courses.length > 0
+      ? config.courses
+      : DEFAULT_COURSES;
 
   // Protect Page 2: redirect to Page 1 if not authenticated or steps not complete
   useEffect(() => {
@@ -41,6 +49,12 @@ export function ExamSelectionPage() {
   }, [session.isAuthenticated, page1AllStepsDone, navigate]);
 
   const handleActionClick = (examId, examTitle, action) => {
+    // Enforce strict sequential order: Comment MUST complete before Like can be clicked
+    if (action === 'like' && !isExamCommentDone(examId)) {
+      toast.warning(`Please complete Comment first for ${examTitle}.`);
+      return;
+    }
+
     const examLinks = config.exams?.[examId] || {};
     const rawUrl = action === 'comment' ? examLinks.commentUrl : examLinks.likeUrl;
     const href = formatExternalUrl(rawUrl);
@@ -48,7 +62,7 @@ export function ExamSelectionPage() {
     if (href) {
       window.open(href, '_blank', 'noopener,noreferrer');
     } else {
-      toast.info(`${examTitle} ${action === 'comment' ? 'Comment' : 'Like'} Reel link is not set yet.`);
+      toast.info(`${examTitle} ${action === 'comment' ? 'Comment' : 'Like'} link is not set yet.`);
     }
     tapExamAction(examId, action);
   };
@@ -59,14 +73,25 @@ export function ExamSelectionPage() {
 
   return (
     <div className="mx-auto max-w-2xl px-3 sm:px-5 py-5 space-y-5">
+      {/* Loading Window shown if user returns before 10s finishes on Comment or Like */}
+      <LoadingWindow
+        open={Boolean(activeExamLoading)}
+        title="Loading..."
+        subtitle={
+          activeExamLoading?.action === 'comment'
+            ? 'Checking your Comment... Like will unlock automatically in a moment.'
+            : 'Checking your Like... Materials Open button will unlock automatically in a moment.'
+        }
+      />
+
       {/* Intro Row */}
       <div className="flex items-center justify-between gap-3">
         <div>
           <h2 className="font-display text-xl sm:text-2xl font-extrabold text-slate-900">
-            Select Your Exam
+            Select Your Course
           </h2>
           <p className="text-xs sm:text-sm text-slate-600 mt-0.5">
-            Tap Comment &amp; Like for your exam to enable its Open button.
+            Complete Step 1 (Comment) then Step 2 (Like) one by one to unlock Open.
           </p>
         </div>
 
@@ -83,13 +108,16 @@ export function ExamSelectionPage() {
         </button>
       </div>
 
-      {/* Three Exam Sections: TNUSRB PC, TNUSRB SI, TNPSC */}
+      {/* Dynamic Course Cards (TNUSRB PC, TNUSRB SI, TNPSC + any admin-added course) */}
       <div className="space-y-4">
-        {EXAMS.map((exam) => {
-          const Icon = EXAM_ICONS[exam.id] || GraduationCap;
+        {courses.map((exam, idx) => {
+          const Icon = COURSE_ICONS[idx % COURSE_ICONS.length];
           const examState = session.exams?.[exam.id] || {};
-          const commentTapped = Boolean(examState.commentTappedAt);
-          const likeTapped = Boolean(examState.likeTappedAt);
+          const commentDone = isExamCommentDone(exam.id);
+          const commentLoading = Boolean(examState.commentTappedAt && !commentDone);
+          const likeDone = isExamLikeDone(exam.id);
+          const likeLoading = Boolean(commentDone && examState.likeTappedAt && !likeDone);
+          const likeLocked = !commentDone;
           const openEnabled = isExamOpenEnabled(exam.id);
 
           return (
@@ -97,10 +125,12 @@ export function ExamSelectionPage() {
               key={exam.id}
               className="rounded-3xl bg-white border border-slate-200/90 p-5 shadow-sm space-y-4"
             >
-              {/* Exam Header */}
+              {/* Course Header */}
               <div className="flex items-center gap-3.5">
                 <div
-                  className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br ${exam.accent} text-white shadow-md`}
+                  className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br ${
+                    exam.accent || 'from-blue-600 to-indigo-600'
+                  } text-white shadow-md`}
                 >
                   <Icon className="w-6 h-6" />
                 </div>
@@ -118,44 +148,59 @@ export function ExamSelectionPage() {
                 )}
               </div>
 
-              {/* Action Buttons: Comment, Like (No countdown shown!) */}
+              {/* Sequential Action Buttons: 1. Comment -> 2. Like */}
               <div className="grid grid-cols-2 gap-3">
+                {/* Step 1: Comment */}
                 <button
                   type="button"
                   onClick={() => handleActionClick(exam.id, exam.title, 'comment')}
                   className={`inline-flex items-center justify-center gap-2 rounded-xl border py-3 px-3 text-sm font-bold transition-all active:scale-[0.98] cursor-pointer ${
-                    commentTapped
+                    commentDone
                       ? 'bg-emerald-50 border-emerald-300 text-emerald-700'
-                      : 'bg-slate-50 border-slate-200 text-slate-800 hover:border-indigo-300 hover:bg-indigo-50'
+                      : commentLoading
+                        ? 'bg-indigo-50 border-indigo-300 text-indigo-700'
+                        : 'bg-slate-50 border-indigo-200 text-slate-800 hover:border-indigo-400 hover:bg-indigo-50'
                   }`}
                 >
-                  {commentTapped ? (
+                  {commentDone ? (
                     <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  ) : commentLoading ? (
+                    <Loader2 className="w-4 h-4 shrink-0 animate-spin" />
                   ) : (
                     <MessageSquare className="w-4 h-4 shrink-0 text-violet-600" />
                   )}
-                  <span>Comment</span>
+                  <span>{commentDone ? 'Comment Done' : '1. Comment'}</span>
                 </button>
 
+                {/* Step 2: Like (LOCKED until Comment completes!) */}
                 <button
                   type="button"
+                  disabled={likeLocked}
                   onClick={() => handleActionClick(exam.id, exam.title, 'like')}
-                  className={`inline-flex items-center justify-center gap-2 rounded-xl border py-3 px-3 text-sm font-bold transition-all active:scale-[0.98] cursor-pointer ${
-                    likeTapped
-                      ? 'bg-emerald-50 border-emerald-300 text-emerald-700'
-                      : 'bg-slate-50 border-slate-200 text-slate-800 hover:border-blue-300 hover:bg-blue-50'
+                  className={`inline-flex items-center justify-center gap-2 rounded-xl border py-3 px-3 text-sm font-bold transition-all ${
+                    likeDone
+                      ? 'bg-emerald-50 border-emerald-300 text-emerald-700 cursor-pointer'
+                      : likeLoading
+                        ? 'bg-blue-50 border-blue-300 text-blue-700 cursor-wait'
+                        : likeLocked
+                          ? 'bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed'
+                          : 'bg-slate-50 border-blue-200 text-slate-800 hover:border-blue-400 hover:bg-blue-50 active:scale-[0.98] cursor-pointer'
                   }`}
                 >
-                  {likeTapped ? (
+                  {likeDone ? (
                     <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  ) : likeLoading ? (
+                    <Loader2 className="w-4 h-4 shrink-0 animate-spin" />
+                  ) : likeLocked ? (
+                    <Lock className="w-4 h-4 shrink-0" />
                   ) : (
                     <ThumbsUp className="w-4 h-4 shrink-0 text-blue-600" />
                   )}
-                  <span>Like</span>
+                  <span>{likeDone ? 'Like Done' : '2. Like'}</span>
                 </button>
               </div>
 
-              {/* Open Button — enabled silently 10s after both Comment & Like are tapped */}
+              {/* Open Button — enabled only after BOTH Comment and Like complete one by one */}
               <button
                 type="button"
                 disabled={!openEnabled}
