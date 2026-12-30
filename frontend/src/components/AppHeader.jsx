@@ -8,7 +8,7 @@ export function AppHeader() {
     <header className="sticky top-0 z-40 border-b border-slate-200/80 bg-white/95 backdrop-blur-md">
       <div className="mx-auto max-w-2xl px-3 sm:px-5 h-15 flex items-center justify-between gap-2.5">
         <Link to="/" className="min-w-0 flex-1">
-          <h1 className="font-tamil text-[13px] sm:text-base font-extrabold text-indigo-800 leading-tight truncate">
+          <h1 className="font-display text-sm sm:text-lg font-extrabold tracking-wider text-indigo-800 leading-tight truncate">
             {SITE_HEADER_TAMIL}
           </h1>
         </Link>

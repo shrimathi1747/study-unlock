@@ -25,9 +25,9 @@ import {
 const STORAGE_KEY = 'tn_exam_unlock_session_v2';
 
 const EMPTY_EXAMS = {
-  'tnusrb-pc': { commentTappedAt: null, likeTappedAt: null },
-  'tnusrb-si': { commentTappedAt: null, likeTappedAt: null },
-  tnpsc: { commentTappedAt: null, likeTappedAt: null },
+  'tnusrb-pc': { commentTappedAt: null, commentUrl: '', likeTappedAt: null, likeUrl: '' },
+  'tnusrb-si': { commentTappedAt: null, commentUrl: '', likeTappedAt: null, likeUrl: '' },
+  tnpsc: { commentTappedAt: null, commentUrl: '', likeTappedAt: null, likeUrl: '' },
 };
 
 const EMPTY_SESSION = {
@@ -51,7 +51,9 @@ function loadLocalSession() {
     for (const key of Object.keys(parsed.exams || {})) {
       mergedExams[key] = {
         commentTappedAt: parsed.exams[key]?.commentTappedAt || null,
+        commentUrl: String(parsed.exams[key]?.commentUrl || '').trim(),
         likeTappedAt: parsed.exams[key]?.likeTappedAt || null,
+        likeUrl: String(parsed.exams[key]?.likeUrl || '').trim(),
       };
     }
     return {
@@ -85,15 +87,33 @@ function mergeProgress(local, cloud) {
   ]);
   const exams = {};
   for (const id of allExamKeys) {
+    const l = local.exams?.[id] || {};
+    const c = cloud.exams?.[id] || {};
+    // Prefer the most recent tap for each action so re-completing a new link syncs properly
+    const pickLatestAction = (localAt, localUrl, cloudAt, cloudUrl) => {
+      const lTime = Number(localAt) || 0;
+      const cTime = Number(cloudAt) || 0;
+      if (lTime === 0 && cTime === 0) return { tappedAt: null, url: '' };
+      if (lTime >= cTime) return { tappedAt: lTime, url: String(localUrl || '').trim() };
+      return { tappedAt: cTime, url: String(cloudUrl || '').trim() };
+    };
+    const comment = pickLatestAction(
+      l.commentTappedAt,
+      l.commentUrl,
+      c.commentTappedAt,
+      c.commentUrl
+    );
+    const like = pickLatestAction(
+      l.likeTappedAt,
+      l.likeUrl,
+      c.likeTappedAt,
+      c.likeUrl
+    );
     exams[id] = {
-      commentTappedAt: pickEarlier(
-        local.exams?.[id]?.commentTappedAt,
-        cloud.exams?.[id]?.commentTappedAt
-      ),
-      likeTappedAt: pickEarlier(
-        local.exams?.[id]?.likeTappedAt,
-        cloud.exams?.[id]?.likeTappedAt
-      ),
+      commentTappedAt: comment.tappedAt,
+      commentUrl: comment.url,
+      likeTappedAt: like.tappedAt,
+      likeUrl: like.url,
     };
   }
   return {
@@ -346,42 +366,124 @@ export function SessionProvider({ children }) {
     [instagramDone, youtubeDone]
   );
 
+  // Helper: check whether a user's saved tap is still valid for the CURRENT admin link
+  // If the admin changed the Comment or Like URL after the user tapped it, this returns false
+  // so ALL users (even already-registered ones) must complete the new link again.
+  const isTapValidForCurrentLink = useCallback(
+    (examId, action) => {
+      const entry = session.exams?.[examId] || {};
+      const cfgExam = config.exams?.[examId] || {};
+      const tappedAt =
+        action === 'comment' ? entry.commentTappedAt : entry.likeTappedAt;
+      if (!tappedAt) return false;
+
+      const savedUrl = String(
+        action === 'comment' ? entry.commentUrl : entry.likeUrl
+      ).trim();
+      const currentUrl = String(
+        action === 'comment' ? cfgExam.commentUrl : cfgExam.likeUrl
+      ).trim();
+      const updatedAt = Number(
+        action === 'comment' ? cfgExam.commentUpdatedAt : cfgExam.likeUpdatedAt
+      ) || 0;
+
+      // If admin updated the link after this user's tap timestamp -> must redo!
+      if (updatedAt > 0 && tappedAt < updatedAt) return false;
+
+      // If the URL the user completed differs from the current configured URL -> must redo!
+      if (savedUrl !== currentUrl && (updatedAt > 0 || savedUrl !== '')) {
+        return false;
+      }
+
+      return true;
+    },
+    [session.exams, config.exams]
+  );
+
   // Page 2 strict sequential helpers: Comment -> (10s) -> Like -> (10s) -> Open
   const isExamCommentDone = useCallback(
     (examId) => {
+      if (!isTapValidForCurrentLink(examId, 'comment')) return false;
       const tappedAt = session.exams?.[examId]?.commentTappedAt;
       return Boolean(tappedAt && nowMs - tappedAt >= HIDDEN_WAIT_MS);
     },
-    [session.exams, nowMs]
+    [isTapValidForCurrentLink, session.exams, nowMs]
   );
 
   const isExamLikeDone = useCallback(
     (examId) => {
       if (!isExamCommentDone(examId)) return false;
+      if (!isTapValidForCurrentLink(examId, 'like')) return false;
       const tappedAt = session.exams?.[examId]?.likeTappedAt;
       return Boolean(tappedAt && nowMs - tappedAt >= HIDDEN_WAIT_MS);
     },
-    [isExamCommentDone, session.exams, nowMs]
+    [isExamCommentDone, isTapValidForCurrentLink, session.exams, nowMs]
   );
 
   const tapExamAction = useCallback(
     (examId, action) => {
       if (action === 'like' && !isExamCommentDone(examId)) return;
 
+      const cfgExam = config.exams?.[examId] || {};
+      const currentUrl = String(
+        action === 'comment' ? cfgExam.commentUrl : cfgExam.likeUrl
+      ).trim();
       const field = action === 'comment' ? 'commentTappedAt' : 'likeTappedAt';
+      const urlField = action === 'comment' ? 'commentUrl' : 'likeUrl';
+      const updatedAt = Number(
+        action === 'comment' ? cfgExam.commentUpdatedAt : cfgExam.likeUpdatedAt
+      ) || 0;
+
       const now = Date.now();
       setNowMs(now);
       setSession((prev) => {
-        const currentExam = prev.exams?.[examId] || { commentTappedAt: null, likeTappedAt: null };
-        if (currentExam[field]) return prev;
+        const currentExam = prev.exams?.[examId] || {
+          commentTappedAt: null,
+          commentUrl: '',
+          likeTappedAt: null,
+          likeUrl: '',
+        };
+        const existingAt = currentExam[field];
+        const existingUrl = String(currentExam[urlField] || '').trim();
+        const isStillCurrent =
+          Boolean(existingAt) &&
+          !(updatedAt > 0 && existingAt < updatedAt) &&
+          !(existingUrl !== currentUrl && (updatedAt > 0 || existingUrl !== ''));
+
+        // Keep existing timestamp only if user already tapped THIS exact link version
+        if (isStillCurrent) return prev;
+
+        const nextExam = {
+          ...currentExam,
+          [field]: now,
+          [urlField]: currentUrl,
+        };
+
+        // If the user is re-doing a changed Comment link, also reset Like so sequence stays Comment -> Like -> Open
+        if (action === 'comment') {
+          const likeValid =
+            Boolean(currentExam.likeTappedAt) &&
+            !(
+              (Number(cfgExam.likeUpdatedAt) || 0) > 0 &&
+              currentExam.likeTappedAt < Number(cfgExam.likeUpdatedAt)
+            ) &&
+            String(currentExam.likeUrl || '').trim() ===
+              String(cfgExam.likeUrl || '').trim();
+          if (!likeValid) {
+            nextExam.likeTappedAt = null;
+            nextExam.likeUrl = '';
+          } else {
+            // Even if Like URL didn't change, force re-tapping Like after re-commenting
+            nextExam.likeTappedAt = null;
+            nextExam.likeUrl = '';
+          }
+        }
+
         const updated = {
           ...prev,
           exams: {
             ...prev.exams,
-            [examId]: {
-              ...currentExam,
-              [field]: now,
-            },
+            [examId]: nextExam,
           },
         };
         persistLocalSession(updated);
@@ -389,7 +491,26 @@ export function SessionProvider({ children }) {
         return updated;
       });
     },
-    [isExamCommentDone]
+    [isExamCommentDone, config.exams]
+  );
+
+  const isExamCommentChecking = useCallback(
+    (examId) => {
+      if (!isTapValidForCurrentLink(examId, 'comment')) return false;
+      const tappedAt = session.exams?.[examId]?.commentTappedAt;
+      return Boolean(tappedAt && nowMs - tappedAt < HIDDEN_WAIT_MS);
+    },
+    [isTapValidForCurrentLink, session.exams, nowMs]
+  );
+
+  const isExamLikeChecking = useCallback(
+    (examId) => {
+      if (!isExamCommentDone(examId)) return false;
+      if (!isTapValidForCurrentLink(examId, 'like')) return false;
+      const tappedAt = session.exams?.[examId]?.likeTappedAt;
+      return Boolean(tappedAt && nowMs - tappedAt < HIDDEN_WAIT_MS);
+    },
+    [isExamCommentDone, isTapValidForCurrentLink, session.exams, nowMs]
   );
 
   const isExamOpenEnabled = useCallback(
@@ -397,7 +518,7 @@ export function SessionProvider({ children }) {
     [isExamLikeDone]
   );
 
-  // Detect if any exam action on Page 2 (including newly added dynamic courses) is inside its 10s wait window
+  // Detect if any exam action on Page 2 (for the CURRENT link version) is inside its 10s wait window
   const activeExamLoading = useMemo(() => {
     const courseIds = new Set([
       ...(config.courses || []).map((c) => c.id),
@@ -406,12 +527,18 @@ export function SessionProvider({ children }) {
     for (const id of courseIds) {
       const entry = session.exams?.[id];
       if (!entry) continue;
-      if (entry.commentTappedAt && nowMs - entry.commentTappedAt < HIDDEN_WAIT_MS) {
+      if (
+        isTapValidForCurrentLink(id, 'comment') &&
+        entry.commentTappedAt &&
+        nowMs - entry.commentTappedAt < HIDDEN_WAIT_MS
+      ) {
         return { examId: id, action: 'comment', label: 'Checking Comment...' };
       }
       if (
+        isTapValidForCurrentLink(id, 'comment') &&
         entry.commentTappedAt &&
         nowMs - entry.commentTappedAt >= HIDDEN_WAIT_MS &&
+        isTapValidForCurrentLink(id, 'like') &&
         entry.likeTappedAt &&
         nowMs - entry.likeTappedAt < HIDDEN_WAIT_MS
       ) {
@@ -419,7 +546,7 @@ export function SessionProvider({ children }) {
       }
     }
     return null;
-  }, [config.courses, session.exams, nowMs]);
+  }, [config.courses, session.exams, isTapValidForCurrentLink, nowMs]);
 
   const signOutUser = useCallback(() => {
     cloudMarkedRef.current = false;
@@ -449,6 +576,8 @@ export function SessionProvider({ children }) {
       tapExamAction,
       isExamCommentDone,
       isExamLikeDone,
+      isExamCommentChecking,
+      isExamLikeChecking,
       isExamOpenEnabled,
       signOutUser,
     }),
@@ -469,6 +598,8 @@ export function SessionProvider({ children }) {
       tapExamAction,
       isExamCommentDone,
       isExamLikeDone,
+      isExamCommentChecking,
+      isExamLikeChecking,
       isExamOpenEnabled,
       signOutUser,
     ]

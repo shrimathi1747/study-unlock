@@ -33,8 +33,6 @@ export default function App() {
                 </Routes>
               </main>
               <footer className="border-t border-slate-200/80 bg-white/80 py-4 px-4 text-center text-xs text-slate-500">
-                <span>TNUSRB PC &bull; TNUSRB SI &bull; TNPSC</span>
-                <span className="mx-2">&bull;</span>
                 <Link to="/admin" className="font-semibold text-indigo-600 hover:underline">
                   Admin
                 </Link>

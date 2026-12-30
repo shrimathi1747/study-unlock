@@ -93,10 +93,10 @@ export function LandingUnlockPage() {
 
   return (
     <div className="mx-auto max-w-2xl px-3 sm:px-5 py-4 sm:py-6 space-y-4">
-      {/* Loading Window overlay whenever user returns before 10 seconds finishes */}
+      {/* Checking Window overlay whenever user returns before 10 seconds finishes */}
       <LoadingWindow
         open={Boolean(activeMainLoading)}
-        title="Loading..."
+        title="Checking..."
         subtitle={
           activeMainLoading?.label
             ? `${activeMainLoading.label} Please wait a moment while we unlock the next step.`
@@ -266,7 +266,7 @@ export function LandingUnlockPage() {
             ) : session.instagramTappedAt ? (
               <span className="inline-flex items-center gap-1 rounded-full bg-indigo-50 px-3 py-1 text-xs font-bold text-indigo-700">
                 <Loader2 className="w-3 h-3 animate-spin" />
-                Loading
+                Checking...
               </span>
             ) : (
               <ExternalLink className="w-5 h-5 text-slate-400 shrink-0" />
@@ -313,7 +313,7 @@ export function LandingUnlockPage() {
               ) : session.youtubeTappedAt ? (
                 <span className="inline-flex items-center gap-1 rounded-full bg-indigo-50 px-3 py-1 text-xs font-bold text-indigo-700">
                   <Loader2 className="w-3 h-3 animate-spin" />
-                  Loading
+                  Checking...
                 </span>
               ) : (
                 <ExternalLink className="w-5 h-5 text-slate-400 shrink-0" />
@@ -361,7 +361,7 @@ export function LandingUnlockPage() {
               ) : session.telegramTappedAt ? (
                 <span className="inline-flex items-center gap-1 rounded-full bg-indigo-50 px-3 py-1 text-xs font-bold text-indigo-700">
                   <Loader2 className="w-3 h-3 animate-spin" />
-                  Loading
+                  Checking...
                 </span>
               ) : (
                 <ExternalLink className="w-5 h-5 text-slate-400 shrink-0" />

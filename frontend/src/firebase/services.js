@@ -206,7 +206,9 @@ export async function saveProgressToCloud(phoneHash, progress) {
       const safeKey = key.toLowerCase();
       cleanExams[safeKey] = {
         commentTappedAt: rawExams[key]?.commentTappedAt || null,
+        commentUrl: String(rawExams[key]?.commentUrl || '').trim(),
         likeTappedAt: rawExams[key]?.likeTappedAt || null,
+        likeUrl: String(rawExams[key]?.likeUrl || '').trim(),
       };
     }
 
@@ -270,6 +272,25 @@ export async function fetchAdminRegistrations() {
     id: d.id,
     ...d.data(),
   }));
+}
+
+export async function deleteAdminRegistrations(phones) {
+  assertConfigured();
+  const list = Array.from(new Set((phones || []).map((p) => String(p || '').trim()).filter(Boolean)));
+  if (list.length === 0) return;
+
+  await Promise.all(
+    list.map(async (phone) => {
+      await deleteDoc(doc(db, 'registrations', phone));
+      if (/^[6-9][0-9]{9}$/.test(phone)) {
+        const hash = await sha256Hex(phone);
+        await Promise.allSettled([
+          deleteDoc(doc(db, 'userLookup', hash)),
+          deleteDoc(doc(db, 'progress', hash)),
+        ]);
+      }
+    })
+  );
 }
 
 function uploadFileWithProgress(storagePath, file, onProgress) {

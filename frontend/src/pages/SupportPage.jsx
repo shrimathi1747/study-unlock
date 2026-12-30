@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   Send,
   Headphones,
+  Check,
   CheckCheck,
   Loader2,
   Phone,
@@ -177,8 +178,17 @@ export function SupportPage() {
               </p>
             </div>
           ) : (
-            messages.map((msg) => {
+            messages.map((msg, idx) => {
               const isUser = msg.sender === 'user';
+              // Show blue double tick ONLY after admin has replied after this message
+              // or opened/marked the thread as read (unreadByAdmin === false).
+              // Right after sending, show a single grey tick (sent, not yet read).
+              const hasLaterAdminReply =
+                isUser &&
+                messages.slice(idx + 1).some((m) => m.sender === 'admin');
+              const isSeenByAdmin =
+                isUser && (hasLaterAdminReply || thread?.unreadByAdmin === false);
+
               return (
                 <div
                   key={msg.id}
@@ -205,7 +215,18 @@ export function SupportPage() {
                       }`}
                     >
                       <span>{formatTime(msg.createdAt)}</span>
-                      {isUser && <CheckCheck className="w-3.5 h-3.5 text-sky-500" />}
+                      {isUser &&
+                        (isSeenByAdmin ? (
+                          <CheckCheck
+                            className="w-3.5 h-3.5 text-sky-500"
+                            aria-label="Seen by admin"
+                          />
+                        ) : (
+                          <Check
+                            className="w-3.5 h-3.5 text-slate-400"
+                            aria-label="Sent"
+                          />
+                        ))}
                     </div>
                   </div>
                 </div>

@@ -102,12 +102,74 @@ h1, h2, h3, h4, .font-display {
   animation: marqueeScroll 24s linear infinite;
 }
 
+@keyframes newBadgeBlink {
+  0%, 100% {
+    background-color: #ef4444;
+    color: #fef08a;
+    box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.55);
+  }
+  50% {
+    background-color: #facc15;
+    color: #b91c1c;
+    box-shadow: 0 0 10px 1px rgba(250, 204, 21, 0.75);
+  }
+}
+
+.badge-new-blink {
+  animation: newBadgeBlink 1s ease-in-out infinite;
+}
+
+@keyframes starFillBlink {
+  0%, 100% {
+    fill: #ef4444;
+    stroke: #facc15;
+  }
+  50% {
+    fill: #facc15;
+    stroke: #dc2626;
+  }
+}
+
+@keyframes starTextBlink {
+  0%, 100% {
+    color: #fef08a;
+  }
+  50% {
+    color: #991b1b;
+  }
+}
+
+@keyframes starPulse {
+  0%, 100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.08);
+  }
+}
+
+.badge-star-blink {
+  animation: starPulse 1s ease-in-out infinite;
+}
+
+.badge-star-fill {
+  animation: starFillBlink 1s ease-in-out infinite;
+}
+
+.badge-star-text {
+  animation: starTextBlink 1s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-reveal,
   .animate-toast-in,
   .open-ready-glow,
   .loading-bar-slide,
-  .marquee-track {
+  .marquee-track,
+  .badge-new-blink,
+  .badge-star-blink,
+  .badge-star-fill,
+  .badge-star-text {
     animation: none;
   }
 }

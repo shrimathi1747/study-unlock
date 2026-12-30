@@ -1,7 +1,15 @@
-export const SITE_HEADER_TAMIL = 'நான் பெற்ற இன்பம் பெறுக இவ்வையகம்';
+export const SITE_HEADER_TAMIL = 'OFFICER DAIRY';
 
 // Hidden wait duration (10 seconds) — shown as a loading window if user returns early
 export const HIDDEN_WAIT_MS = 10 * 1000;
+
+// Duration to display the blinking oval star "NEW" badge after a document is added/updated (72 hours)
+export const NEW_BADGE_DURATION_MS = 72 * 60 * 60 * 1000;
+
+export function isTimestampNew(addedAt, nowMs = Date.now()) {
+  const ts = Number(addedAt) || 0;
+  return ts > 0 && nowMs - ts < NEW_BADGE_DURATION_MS;
+}
 
 export const PHONE_REGEX = /^[6-9][0-9]{9}$/;
 
@@ -115,7 +123,12 @@ export function createEmptyConfig() {
   const materials = {};
 
   for (const c of courses) {
-    exams[c.id] = { commentUrl: '', likeUrl: '' };
+    exams[c.id] = {
+      commentUrl: '',
+      likeUrl: '',
+      commentUpdatedAt: 0,
+      likeUpdatedAt: 0,
+    };
     sections[c.id] = DEFAULT_SECTIONS.map((s) => ({ ...s }));
     materials[c.id] = {};
     for (const s of DEFAULT_SECTIONS) {
@@ -174,13 +187,15 @@ export function normalizeConfig(raw) {
       };
     });
 
-  // 2. Per-course Comment & Like links
+  // 2. Per-course Comment & Like links (+ link-version timestamps for resetting all users on link change)
   const exams = {};
   for (const c of courses) {
     const rawExam = raw.exams?.[c.id] || {};
     exams[c.id] = {
       commentUrl: String(rawExam.commentUrl || '').trim(),
       likeUrl: String(rawExam.likeUrl || '').trim(),
+      commentUpdatedAt: Number(rawExam.commentUpdatedAt) || 0,
+      likeUpdatedAt: Number(rawExam.likeUpdatedAt) || 0,
     };
   }
 
@@ -215,13 +230,14 @@ export function normalizeConfig(raw) {
             id: String(item.id || `${sec.key}-${idx + 1}`),
             name: String(item.name || '').trim(),
             url: String(item.url || '').trim(),
+            addedAt: Number(item.addedAt) || 0,
           }));
       } else {
         // Migrate legacy single-link fields: schoolBookUrl / schoolBookName
         const legacyUrl = String(rawMat[`${sec.key}Url`] || '').trim();
         const legacyName = String(rawMat[`${sec.key}Name`] || '').trim();
         materials[c.id][sec.key] = legacyUrl
-          ? [{ id: `${sec.key}-1`, name: legacyName || sec.label, url: legacyUrl }]
+          ? [{ id: `${sec.key}-1`, name: legacyName || sec.label, url: legacyUrl, addedAt: 0 }]
           : [];
       }
     }
@@ -358,6 +374,19 @@ export function getVideoEmbedInfo(rawUrl) {
   try {
     const u = new URL(safe);
     const host = u.hostname.replace(/^www\./, '').toLowerCase();
+    // Direct Google Photos media stream (plays inline in <video>!)
+    if (
+      host.endsWith('.googleusercontent.com') ||
+      host === 'googleusercontent.com'
+    ) {
+      return {
+        type: 'google-photos-direct',
+        videoId: '',
+        src: safe,
+        originalUrl: safe,
+      };
+    }
+    // Share page URL (Google blocks iframe embedding via X-Frame-Options: DENY)
     if (host === 'photos.app.goo.gl' || host === 'photos.google.com') {
       return {
         type: 'google-photos',
@@ -371,6 +400,27 @@ export function getVideoEmbedInfo(rawUrl) {
   }
 
   return { type: 'direct', videoId: '', src: safe, originalUrl: safe };
+}
+
+/**
+ * Adds Google Photos video transcode suffix (=m18 for ~360p, =m22 for ~720p)
+ * when given a bare lh3.googleusercontent.com media URL.
+ */
+export function getGooglePhotosStreamUrl(rawUrl, quality = '360p') {
+  const safe = formatExternalUrl(rawUrl);
+  if (!safe) return '';
+  try {
+    const u = new URL(safe);
+    const host = u.hostname.toLowerCase();
+    if (!host.includes('lh3.googleusercontent.com')) return safe;
+    // Preserve explicit suffix if already provided
+    if (/=[a-z0-9_-]+$/i.test(u.pathname)) return safe;
+    const suffix =
+      quality === '720p' || quality === '480p' ? '=m22' : '=m18';
+    return `${safe}${suffix}`;
+  } catch {
+    return safe;
+  }
 }
 
 export function getDriveDownloadInfo(rawUrl) {

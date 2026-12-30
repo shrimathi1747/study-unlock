@@ -5,7 +5,11 @@ import { Loader2, ShieldCheck } from 'lucide-react';
  * Clean loading window overlay shown when the user returns to the site
  * before the 10-second task wait window completes (no countdown seconds shown).
  */
-export function LoadingWindow({ open, title = 'Loading...', subtitle = 'Please wait a moment while we unlock the next step.' }) {
+export function LoadingWindow({
+  open,
+  title = 'Checking...',
+  subtitle = 'Please wait a moment while we check and unlock the next step.',
+}) {
   if (!open) return null;
 
   return (

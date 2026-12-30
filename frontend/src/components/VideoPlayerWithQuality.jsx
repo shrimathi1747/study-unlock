@@ -12,6 +12,7 @@ import {
   YOUTUBE_QUALITY_MAP,
   detectNetworkQuality,
   formatExternalUrl,
+  getGooglePhotosStreamUrl,
   getVideoEmbedInfo,
 } from '../lib/constants';
 
@@ -93,6 +94,9 @@ export function VideoPlayerWithQuality({ videoUrl, videoQualities = {} }) {
   const hasMultiQualityMp4 = Object.keys(qualityUrlMap).length > 0;
 
   const activeDirectSrc = useMemo(() => {
+    if (embed.type === 'google-photos-direct') {
+      return getGooglePhotosStreamUrl(embed.src, effectiveQuality);
+    }
     if (embed.type !== 'direct') return '';
     if (qualityUrlMap[effectiveQuality]) return qualityUrlMap[effectiveQuality];
     // Pick nearest available quality URL if Auto/chosen resolution isn't configured directly
@@ -110,7 +114,7 @@ export function VideoPlayerWithQuality({ videoUrl, videoQualities = {} }) {
   // Preserve playback timestamp when swapping MP4 resolution source
   const lastDirectSrcRef = useRef(activeDirectSrc);
   useEffect(() => {
-    if (embed.type !== 'direct') return;
+    if (embed.type !== 'direct' && embed.type !== 'google-photos-direct') return;
     if (lastDirectSrcRef.current && lastDirectSrcRef.current !== activeDirectSrc) {
       const el = videoElRef.current;
       if (el) {
@@ -227,26 +231,26 @@ export function VideoPlayerWithQuality({ videoUrl, videoQualities = {} }) {
           />
         ) : embed.type === 'google-photos' ? (
           <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center text-white bg-gradient-to-br from-blue-700 via-indigo-700 to-purple-800">
-            <div className="flex h-16 w-16 items-center justify-center rounded-full bg-white/15 border border-white/25 mb-3">
-              <PlayCircle className="w-9 h-9 text-white" />
+            <div className="flex h-14 w-14 items-center justify-center rounded-full bg-white/15 border border-white/25 mb-3">
+              <PlayCircle className="w-8 h-8 text-white" />
             </div>
-            <p className="font-display text-lg sm:text-xl font-extrabold">
-              Watch Guide Video on Google Photos
+            <p className="font-display text-base sm:text-lg font-extrabold">
+              Inline playback unavailable for Google Photos share links
             </p>
-            <p className="mt-1.5 text-xs sm:text-sm text-indigo-100 max-w-md">
-              Google Photos links cannot play inside embedded frames. Tap below to open and watch the video directly.
+            <p className="mt-1.5 text-xs text-indigo-100 max-w-md leading-relaxed">
+              Google Photos blocks playing share links inside other websites. To play on this screen, Admin should use a <strong>Google Drive</strong> video link, <strong>YouTube (Unlisted)</strong> link, or <strong>Upload Video / MP4</strong>.
             </p>
             <a
               href={embed.originalUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="mt-4 inline-flex items-center gap-2 rounded-full bg-white px-5 py-2.5 text-sm font-extrabold text-indigo-700 shadow-lg hover:bg-indigo-50 transition-all"
+              className="mt-4 inline-flex items-center gap-2 rounded-full bg-white/95 px-4 py-2 text-xs font-extrabold text-indigo-700 shadow-lg hover:bg-white transition-all"
             >
-              <span>Play Video</span>
-              <ExternalLink className="w-4 h-4" />
+              <span>Open in Google Photos</span>
+              <ExternalLink className="w-3.5 h-3.5" />
             </a>
           </div>
-        ) : embed.type === 'direct' ? (
+        ) : embed.type === 'direct' || embed.type === 'google-photos-direct' ? (
           <video
             ref={videoElRef}
             src={activeDirectSrc}

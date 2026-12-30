@@ -16,7 +16,13 @@ import {
 import { useSession } from '../context/SessionContext';
 import { useToast } from '../components/ToastProvider';
 import { LoadingWindow } from '../components/LoadingWindow';
-import { DEFAULT_COURSES, formatExternalUrl } from '../lib/constants';
+import { NewStarBadge } from '../components/NewStarBadge';
+import {
+  DEFAULT_COURSES,
+  DEFAULT_SECTIONS,
+  formatExternalUrl,
+  isTimestampNew,
+} from '../lib/constants';
 
 const COURSE_ICONS = [Shield, Award, GraduationCap, BookOpen];
 
@@ -31,6 +37,8 @@ export function ExamSelectionPage() {
     tapExamAction,
     isExamCommentDone,
     isExamLikeDone,
+    isExamCommentChecking,
+    isExamLikeChecking,
     isExamOpenEnabled,
     signOutUser,
   } = useSession();
@@ -40,6 +48,30 @@ export function ExamSelectionPage() {
     Array.isArray(config.courses) && config.courses.length > 0
       ? config.courses
       : DEFAULT_COURSES;
+
+  const nowMs = Date.now();
+
+  const doesCourseHaveNew = (courseId) => {
+    const sections =
+      Array.isArray(config.sections?.[courseId]) && config.sections[courseId].length > 0
+        ? config.sections[courseId]
+        : DEFAULT_SECTIONS;
+    const courseMats = config.materials?.[courseId] || {};
+    for (const sec of sections) {
+      const items = Array.isArray(courseMats[sec.key]) ? courseMats[sec.key] : [];
+      if (
+        items.some(
+          (it) =>
+            it &&
+            String(it.url || '').trim() &&
+            isTimestampNew(it.addedAt, nowMs)
+        )
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
 
   // Protect Page 2: redirect to Page 1 if not authenticated or steps not complete
   useEffect(() => {
@@ -73,10 +105,10 @@ export function ExamSelectionPage() {
 
   return (
     <div className="mx-auto max-w-2xl px-3 sm:px-5 py-5 space-y-5">
-      {/* Loading Window shown if user returns before 10s finishes on Comment or Like */}
+      {/* Checking Window shown if user returns before 10s finishes on Comment or Like */}
       <LoadingWindow
         open={Boolean(activeExamLoading)}
-        title="Loading..."
+        title="Checking..."
         subtitle={
           activeExamLoading?.action === 'comment'
             ? 'Checking your Comment... Like will unlock automatically in a moment.'
@@ -112,13 +144,13 @@ export function ExamSelectionPage() {
       <div className="space-y-4">
         {courses.map((exam, idx) => {
           const Icon = COURSE_ICONS[idx % COURSE_ICONS.length];
-          const examState = session.exams?.[exam.id] || {};
           const commentDone = isExamCommentDone(exam.id);
-          const commentLoading = Boolean(examState.commentTappedAt && !commentDone);
+          const commentLoading = isExamCommentChecking(exam.id);
           const likeDone = isExamLikeDone(exam.id);
-          const likeLoading = Boolean(commentDone && examState.likeTappedAt && !likeDone);
+          const likeLoading = isExamLikeChecking(exam.id);
           const likeLocked = !commentDone;
           const openEnabled = isExamOpenEnabled(exam.id);
+          const hasNewContent = doesCourseHaveNew(exam.id);
 
           return (
             <section
@@ -135,9 +167,12 @@ export function ExamSelectionPage() {
                   <Icon className="w-6 h-6" />
                 </div>
                 <div className="min-w-0 flex-1">
-                  <h3 className="font-display text-lg sm:text-xl font-extrabold text-slate-900">
-                    {exam.title}
-                  </h3>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h3 className="font-display text-lg sm:text-xl font-extrabold text-slate-900">
+                      {exam.title}
+                    </h3>
+                    {hasNewContent && <NewStarBadge size="md" />}
+                  </div>
                   <p className="text-xs text-slate-500">{exam.subtitle}</p>
                 </div>
                 {openEnabled && (
@@ -169,7 +204,7 @@ export function ExamSelectionPage() {
                   ) : (
                     <MessageSquare className="w-4 h-4 shrink-0 text-violet-600" />
                   )}
-                  <span>{commentDone ? 'Comment Done' : '1. Comment'}</span>
+                  <span>{commentDone ? 'Comment Done' : commentLoading ? 'Checking...' : '1. Comment'}</span>
                 </button>
 
                 {/* Step 2: Like (LOCKED until Comment completes!) */}
@@ -196,7 +231,7 @@ export function ExamSelectionPage() {
                   ) : (
                     <ThumbsUp className="w-4 h-4 shrink-0 text-blue-600" />
                   )}
-                  <span>{likeDone ? 'Like Done' : '2. Like'}</span>
+                  <span>{likeDone ? 'Like Done' : likeLoading ? 'Checking...' : '2. Like'}</span>
                 </button>
               </div>
 
